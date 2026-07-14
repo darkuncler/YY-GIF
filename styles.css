@@ -193,6 +193,21 @@ video {
   border: 1px solid var(--line);
 }
 
+.mode-toggle {
+  width: 100%;
+  border-color: var(--line);
+  background: #fff;
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.mode-toggle[aria-pressed="true"] {
+  border-color: var(--green);
+  background: #eaf7f1;
+  color: #0d6b4b;
+  box-shadow: inset 0 0 0 1px var(--green);
+}
+
 .estimate {
   display: grid;
   gap: 5px;
@@ -306,7 +321,7 @@ progress::-moz-progress-bar {
   }
 
   .settings-photo {
-    grid-row: span 4;
+    grid-row: span 5;
     aspect-ratio: 3 / 4;
   }
 

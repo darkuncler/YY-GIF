@@ -3,6 +3,8 @@
   const LIMIT_MB = 20;
   const WARN_MB = 18;
   const MAX_FRAMES = 240;
+  const DITHER_ESTIMATE_FACTOR = 0.55;
+  const DITHER_SAMPLE_LIMIT = 12000;
   const QUALITY = {
     high: { label: "높음", colors: 256, estimateFactor: 0.22, sampleLimit: 36000 },
     normal: { label: "보통", colors: 128, estimateFactor: 0.16, sampleLimit: 26000 },
@@ -20,6 +22,7 @@
     widthSelect: document.getElementById("widthSelect"),
     fpsInput: document.getElementById("fpsInput"),
     qualitySelect: document.getElementById("qualitySelect"),
+    ditherButton: document.getElementById("ditherButton"),
     estimateBox: document.querySelector(".estimate"),
     estimateText: document.getElementById("estimateText"),
     statusText: document.getElementById("statusText"),
@@ -34,6 +37,23 @@
 
   let videoUrl = "";
   let gifUrl = "";
+  let previousQuality = el.qualitySelect.value;
+
+  function isDitherEnabled() {
+    return el.ditherButton.getAttribute("aria-pressed") === "true";
+  }
+
+  function setDitherEnabled(enabled) {
+    if (enabled) {
+      previousQuality = el.qualitySelect.value;
+      el.qualitySelect.value = "high";
+    } else {
+      el.qualitySelect.value = previousQuality;
+    }
+    el.ditherButton.setAttribute("aria-pressed", String(enabled));
+    el.qualitySelect.disabled = enabled;
+    updateEstimate();
+  }
 
   function setStatus(text, percent = null) {
     el.statusText.textContent = text;
@@ -49,6 +69,10 @@
     el.fileInput.disabled = busy;
     el.setStartButton.disabled = busy;
     el.setEndButton.disabled = busy;
+    el.widthSelect.disabled = busy;
+    el.fpsInput.disabled = busy;
+    el.qualitySelect.disabled = busy || isDitherEnabled();
+    el.ditherButton.disabled = busy;
   }
 
   function resetOutput() {
@@ -67,7 +91,8 @@
     const start = Number.parseFloat(el.startInput.value);
     const end = Number.parseFloat(el.endInput.value);
     const fps = Math.max(1, Math.min(30, Number.parseInt(el.fpsInput.value, 10) || 1));
-    const quality = QUALITY[el.qualitySelect.value] || QUALITY.normal;
+    const dither = isDitherEnabled();
+    const quality = dither ? QUALITY.high : QUALITY[el.qualitySelect.value] || QUALITY.normal;
 
     if (!Number.isFinite(start) || !Number.isFinite(end)) {
       throw new Error("시간 값을 확인하세요.");
@@ -82,7 +107,7 @@
     const dimensions = getOutputDimensions();
     const duration = end - start;
     const frameCount = Math.max(1, Math.ceil(duration * fps));
-    return { start, end, duration, fps, quality, frameCount, ...dimensions };
+    return { start, end, duration, fps, quality, dither, frameCount, ...dimensions };
   }
 
   function getOutputDimensions() {
@@ -105,7 +130,8 @@
     if (!job.width || !job.height || job.duration <= 0) {
       return null;
     }
-    return job.duration * job.fps * job.width * job.height * job.quality.estimateFactor / MB;
+    const factor = job.dither ? DITHER_ESTIMATE_FACTOR : job.quality.estimateFactor;
+    return job.duration * job.fps * job.width * job.height * factor / MB;
   }
 
   function updateEstimate() {
@@ -204,6 +230,17 @@
     return samples;
   }
 
+  function collectFrameSamples(frame, sampleLimit) {
+    const pixelCount = frame.length / 4;
+    const step = Math.max(1, Math.ceil(pixelCount / sampleLimit));
+    const samples = [];
+    for (let pixel = 0; pixel < pixelCount; pixel += step) {
+      const i = pixel * 4;
+      samples.push((frame[i] << 16) | (frame[i + 1] << 8) | frame[i + 2]);
+    }
+    return samples;
+  }
+
   function channelValue(color, channel) {
     if (channel === 0) return (color >> 16) & 255;
     if (channel === 1) return (color >> 8) & 255;
@@ -290,30 +327,96 @@
     return padded;
   }
 
-  function indexFrames(frames, palette, job) {
+  async function indexFrames(frames, palette, job) {
     const indexedFrames = [];
-    const cache = new Int16Array(32768);
-    cache.fill(-1);
 
     for (let frameIndex = 0; frameIndex < frames.length; frameIndex += 1) {
       const rgba = frames[frameIndex];
-      const indexed = new Uint8Array(job.width * job.height);
-      let out = 0;
+      let framePalette = null;
+      let indexed;
 
-      for (let i = 0; i < rgba.length; i += 4) {
-        indexed[out] = nearestPaletteIndex(rgba[i], rgba[i + 1], rgba[i + 2], palette, cache);
-        out += 1;
+      if (job.dither) {
+        const samples = collectFrameSamples(rgba, DITHER_SAMPLE_LIMIT);
+        framePalette = padPalette(medianCut(samples, QUALITY.high.colors));
+        indexed = ditherFrame(rgba, framePalette, job.width, job.height);
+      } else {
+        const cache = new Int16Array(32768);
+        cache.fill(-1);
+        indexed = new Uint8Array(job.width * job.height);
+        let out = 0;
+        for (let i = 0; i < rgba.length; i += 4) {
+          indexed[out] = nearestPaletteIndex(rgba[i], rgba[i + 1], rgba[i + 2], palette, cache, 5);
+          out += 1;
+        }
       }
 
-      indexedFrames.push(indexed);
+      indexedFrames.push({ pixels: indexed, palette: framePalette });
       setStatus("색상 변환 중", 55 + 20 * (frameIndex + 1) / frames.length);
+      await waitFrame();
     }
 
     return indexedFrames;
   }
 
-  function nearestPaletteIndex(r, g, b, palette, cache) {
-    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+  function clampColor(value) {
+    return Math.max(0, Math.min(255, Math.round(value)));
+  }
+
+  function ditherFrame(rgba, palette, width, height) {
+    const indexed = new Uint8Array(width * height);
+    const cache = new Int16Array(4096);
+    cache.fill(-1);
+
+    let currentR = new Float32Array(width + 2);
+    let currentG = new Float32Array(width + 2);
+    let currentB = new Float32Array(width + 2);
+    let nextR = new Float32Array(width + 2);
+    let nextG = new Float32Array(width + 2);
+    let nextB = new Float32Array(width + 2);
+
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const pixel = y * width + x;
+        const source = pixel * 4;
+        const errorIndex = x + 1;
+        const r = clampColor(rgba[source] + currentR[errorIndex]);
+        const g = clampColor(rgba[source + 1] + currentG[errorIndex]);
+        const b = clampColor(rgba[source + 2] + currentB[errorIndex]);
+        const paletteIndex = nearestPaletteIndex(r, g, b, palette, cache, 4);
+        const color = palette[paletteIndex];
+        indexed[pixel] = paletteIndex;
+
+        const errorR = r - color[0];
+        const errorG = g - color[1];
+        const errorB = b - color[2];
+        currentR[errorIndex + 1] += errorR * 7 / 16;
+        currentG[errorIndex + 1] += errorG * 7 / 16;
+        currentB[errorIndex + 1] += errorB * 7 / 16;
+        nextR[errorIndex - 1] += errorR * 3 / 16;
+        nextG[errorIndex - 1] += errorG * 3 / 16;
+        nextB[errorIndex - 1] += errorB * 3 / 16;
+        nextR[errorIndex] += errorR * 5 / 16;
+        nextG[errorIndex] += errorG * 5 / 16;
+        nextB[errorIndex] += errorB * 5 / 16;
+        nextR[errorIndex + 1] += errorR / 16;
+        nextG[errorIndex + 1] += errorG / 16;
+        nextB[errorIndex + 1] += errorB / 16;
+      }
+
+      [currentR, nextR] = [nextR, currentR];
+      [currentG, nextG] = [nextG, currentG];
+      [currentB, nextB] = [nextB, currentB];
+      nextR.fill(0);
+      nextG.fill(0);
+      nextB.fill(0);
+    }
+
+    return indexed;
+  }
+
+  function nearestPaletteIndex(r, g, b, palette, cache, bits) {
+    const shift = 8 - bits;
+    const key = ((r >> shift) << (bits * 2)) | ((g >> shift) << bits) | (b >> shift);
     const cached = cache[key];
     if (cached >= 0) return cached;
 
@@ -471,6 +574,13 @@
     writer.byte(0);
 
     for (let i = 0; i < indexedFrames.length; i += 1) {
+      const frame = indexedFrames[i];
+      const framePalette = frame.palette || palette;
+      const frameColorTableSize = nextPowerOfTwo(framePalette.length);
+      const frameColorBits = bitsNeeded(frameColorTableSize - 1);
+      const frameTableSizeCode = frameColorBits - 1;
+      const hasLocalPalette = Boolean(frame.palette);
+
       writer.byte(0x21);
       writer.byte(0xf9);
       writer.byte(4);
@@ -484,11 +594,19 @@
       writer.word(0);
       writer.word(job.width);
       writer.word(job.height);
-      writer.byte(0);
+      writer.byte(hasLocalPalette ? 0x80 | frameTableSizeCode : 0);
 
-      const minCodeSize = Math.max(2, colorBits);
+      if (hasLocalPalette) {
+        for (const color of framePalette) {
+          writer.byte(color[0]);
+          writer.byte(color[1]);
+          writer.byte(color[2]);
+        }
+      }
+
+      const minCodeSize = Math.max(2, frameColorBits);
       writer.byte(minCodeSize);
-      writeSubBlocks(writer, lzwEncode(indexedFrames[i], minCodeSize));
+      writeSubBlocks(writer, lzwEncode(frame.pixels, minCodeSize));
       setStatus("GIF 인코딩 중", 75 + 25 * (i + 1) / indexedFrames.length);
     }
 
@@ -523,12 +641,13 @@
       setStatus("팔레트 생성 중", 48);
       await waitFrame();
 
-      const samples = collectSamples(frames, job.quality.sampleLimit);
-      const palette = padPalette(medianCut(samples, job.quality.colors));
+      const palette = job.dither
+        ? [[0, 0, 0], [255, 255, 255]]
+        : padPalette(medianCut(collectSamples(frames, job.quality.sampleLimit), job.quality.colors));
       setStatus("색상 변환 중", 55);
       await waitFrame();
 
-      const indexedFrames = indexFrames(frames, palette, job);
+      const indexedFrames = await indexFrames(frames, palette, job);
       const blob = encodeGif(indexedFrames, palette, job);
       gifUrl = URL.createObjectURL(blob);
 
@@ -587,6 +706,10 @@
   });
 
   el.makeButton.addEventListener("click", makeGif);
+
+  el.ditherButton.addEventListener("click", () => {
+    setDitherEnabled(!isDitherEnabled());
+  });
 
   for (const input of [
     el.startInput,
