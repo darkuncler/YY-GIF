@@ -422,7 +422,8 @@
       if (nextCode < 4096) {
         dict.set(key, nextCode);
         nextCode += 1;
-        if (nextCode === (1 << codeSize) && codeSize < 12) {
+        // The decoder creates each dictionary entry one code later than the encoder.
+        if (nextCode === (1 << codeSize) + 1 && codeSize < 12) {
           codeSize += 1;
         }
       } else {
