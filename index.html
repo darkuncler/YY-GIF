@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>용용이를 위한 움짤생성기</title>
+  <link rel="icon" href="assets/ICON.jpg">
+  <link rel="apple-touch-icon" href="assets/ICON.jpg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">
+        <img src="assets/ICON.jpg" alt="">
+        <h1>용용이를 위한 움짤생성기</h1>
+      </div>
+      <div class="limit">20MB</div>
+    </header>
+
+    <section class="workspace">
+      <section class="video-panel">
+        <div class="file-row">
+          <label class="file-button">
+            <input id="fileInput" type="file" accept="video/*">
+            동영상
+          </label>
+          <span id="fileName" class="file-name">선택 없음</span>
+        </div>
+
+        <div class="video-frame">
+          <video id="video" controls muted playsinline preload="metadata"></video>
+        </div>
+
+        <div class="time-grid">
+          <label>
+            시작
+            <input id="startInput" type="number" min="0" step="0.1" value="0">
+          </label>
+          <label>
+            끝
+            <input id="endInput" type="number" min="0" step="0.1" value="0">
+          </label>
+          <button id="setStartButton" type="button">현재</button>
+          <button id="setEndButton" type="button">현재</button>
+        </div>
+      </section>
+
+      <aside class="settings-panel">
+        <img class="settings-photo" src="assets/FIG1.jpg" alt="">
+
+        <label>
+          해상도
+          <select id="widthSelect">
+            <option value="480" selected>480px</option>
+            <option value="360">360px</option>
+            <option value="320">320px</option>
+            <option value="640">640px</option>
+            <option value="720">720px</option>
+            <option value="source">원본</option>
+          </select>
+        </label>
+
+        <label>
+          FPS
+          <input id="fpsInput" type="number" min="1" max="30" step="1" value="12">
+        </label>
+
+        <label>
+          품질
+          <select id="qualitySelect">
+            <option value="normal" selected>보통</option>
+            <option value="small">용량 우선</option>
+            <option value="high">높음</option>
+          </select>
+        </label>
+
+        <div class="estimate">
+          <span>예상 용량</span>
+          <strong id="estimateText">동영상 선택 후 계산</strong>
+        </div>
+      </aside>
+    </section>
+
+    <section class="output-panel">
+      <div class="status-row">
+        <span id="statusText">대기 중</span>
+        <span id="percentText">0%</span>
+      </div>
+      <progress id="progressBar" max="100" value="0"></progress>
+
+      <div class="actions">
+        <button id="makeButton" type="button" disabled>GIF 만들기</button>
+        <a id="downloadLink" class="download-link" href="#" download="clip.gif" hidden>다운로드</a>
+      </div>
+
+      <div class="preview-wrap" id="previewWrap" hidden>
+        <img id="gifPreview" alt="">
+      </div>
+    </section>
+  </main>
+
+  <canvas id="workCanvas" hidden></canvas>
+  <script src="app.js"></script>
+</body>
+</html>
